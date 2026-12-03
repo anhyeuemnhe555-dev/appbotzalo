@@ -1,0 +1,45 @@
+name: Build Bot Zalo IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          if ! command -v xcodegen >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen generate --spec ios/project.yml --project ios
+      - name: Build unsigned release for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/BotZaloAdmin.xcodeproj -scheme BotZaloAdmin -configuration Release -destination generic/platform=iOS -derivedDataPath "$RUNNER_TEMP/bot-build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build
+      - name: Verify and package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/bot-build/Build/Products/Release-iphoneos/BotZaloAdmin.app"
+          test -x "$APP/BotZaloAdmin"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = app.tiwen.zalobotadmin
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = 1.0
+          mkdir -p "$RUNNER_TEMP/bot-delivery/Payload"
+          ditto "$APP" "$RUNNER_TEMP/bot-delivery/Payload/BotZaloAdmin.app"
+          (cd "$RUNNER_TEMP/bot-delivery" && zip -q -r BotZaloAdmin-unsigned.ipa Payload)
+          unzip -tq "$RUNNER_TEMP/bot-delivery/BotZaloAdmin-unsigned.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BotZaloAdmin-unsigned
+          path: ${{ runner.temp }}/bot-delivery/BotZaloAdmin-unsigned.ipa
+          if-no-files-found: error
