@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "ios/**"
+      - "AppBotZalo-iOS-GitHub.zip"
       - ".github/workflows/build-ios.yml"
 
 permissions:
@@ -15,6 +16,13 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Unpack iPhone source
+        run: |
+          set -euo pipefail
+          if [ ! -f ios/project.yml ]; then
+            unzip -q AppBotZalo-iOS-GitHub.zip 'ios/*'
+          fi
+          test -f ios/project.yml
       - name: Generate Xcode project
         run: |
           xcodebuild -version
