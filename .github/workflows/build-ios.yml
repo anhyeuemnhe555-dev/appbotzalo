@@ -1,1 +1,84 @@
+name: Build Bot Zalo IPA 1.3
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - "AppBotZalo-v1.3-LiquidGlass.zip"
+      - ".github/workflows/build-ios.yml"
 
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare source and iOS 26 SDK
+        run: |
+          set -euo pipefail
+          mkdir -p release-source
+          if [ -f AppBotZalo-v1.3-LiquidGlass.zip ]; then
+            unzip -q AppBotZalo-v1.3-LiquidGlass.zip 'ios/*' 'console/*' -d release-source
+          else
+            cp -R ios console release-source/
+          fi
+          test -f release-source/ios/project.yml
+          test -f release-source/console/reply-rules.mjs
+          select_xcode="$(python3 -c 'import glob; a=sorted(glob.glob("/Applications/Xcode_26*.app")); print(a[-1] if a else "")')"
+          if [ -n "$select_xcode" ]; then
+            echo "DEVELOPER_DIR=$select_xcode/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check console and send policy
+        working-directory: release-source/console
+        run: |
+          node --check manager.mjs
+          node smoke.mjs
+          node send-guard.test.mjs
+          node reply-rules.test.mjs
+          node reply-handler.test.mjs
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK $sdk"
+          [[ ${sdk%%.*} -ge 26 ]] || { echo "An iOS 26 SDK is required for Liquid Glass."; exit 1; }
+          if ! command -v xcodegen >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          xcodegen generate --spec release-source/ios/project.yml --project release-source/ios
+      - name: Build unsigned release for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project release-source/ios/BotZaloAdmin.xcodeproj \
+            -scheme BotZaloAdmin \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/bot-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            build
+      - name: Verify and package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/bot-build/Build/Products/Release-iphoneos/BotZaloAdmin.app"
+          test -x "$APP/BotZaloAdmin"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = app.tiwen.zalobotadmin
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = 1.3
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = 4
+          mkdir -p "$RUNNER_TEMP/bot-delivery/Payload"
+          ditto "$APP" "$RUNNER_TEMP/bot-delivery/Payload/BotZaloAdmin.app"
+          (cd "$RUNNER_TEMP/bot-delivery" && zip -q -r BotZaloAdmin-1.3-unsigned.ipa Payload)
+          unzip -tq "$RUNNER_TEMP/bot-delivery/BotZaloAdmin-1.3-unsigned.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BotZaloAdmin-1.3-unsigned
+          path: ${{ runner.temp }}/bot-delivery/BotZaloAdmin-1.3-unsigned.ipa
+          if-no-files-found: error
