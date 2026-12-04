@@ -1,0 +1,57 @@
+name: Build Bot Zalo IPA 1.2
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'AppBotZalo-v1.2-LiquidGlass.zip'
+      - '.github/workflows/build-ios-v1-2.yml'
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Unpack and test version 1.2
+        run: |
+          set -euo pipefail
+          unzip -tq AppBotZalo-v1.2-LiquidGlass.zip
+          unzip -q AppBotZalo-v1.2-LiquidGlass.zip 'ios/*' 'console/*'
+          node console/smoke.mjs
+          node console/send-guard.test.mjs
+      - name: Generate Xcode project and build
+        run: |
+          set -euo pipefail
+          for dev in "$(xcode-select -p)" /Applications/Xcode*.app/Contents/Developer; do
+            test -d "$dev" || continue
+            sdk=$(DEVELOPER_DIR="$dev" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)
+            major=$(printf '%s' "$sdk" | cut -d. -f1)
+            if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 26 )); then
+              export DEVELOPER_DIR="$dev"
+              break
+            fi
+          done
+          test -n "$DEVELOPER_DIR"
+          if ! command -v xcodegen >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen; fi
+          xcodegen generate --spec ios/project.yml --project ios
+          xcodebuild -project ios/BotZaloAdmin.xcodeproj -scheme BotZaloAdmin -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/bot-build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build
+      - name: Verify and package unsigned IPA
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/bot-build/Build/Products/Release-iphoneos/BotZaloAdmin.app"
+          test -x "$app/BotZaloAdmin"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = 1.2
+          mkdir -p "$RUNNER_TEMP/bot-delivery/Payload"
+          ditto "$app" "$RUNNER_TEMP/bot-delivery/Payload/BotZaloAdmin.app"
+          (cd "$RUNNER_TEMP/bot-delivery" && zip -q -r BotZaloAdmin-1.2-unsigned.ipa Payload)
+          unzip -tq "$RUNNER_TEMP/bot-delivery/BotZaloAdmin-1.2-unsigned.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BotZaloAdmin-1.2-unsigned
+          path: ${{ runner.temp }}/bot-delivery/BotZaloAdmin-1.2-unsigned.ipa
+          if-no-files-found: error
