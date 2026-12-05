@@ -51,3 +51,6 @@
 7. Khi bàn giao bản sau, đính kèm **ZIP source đầy đủ của bản vừa đổi và file MD này**, sửa mục trạng thái, ghi kết quả build/kiểm thử và ghi riêng việc có hay chưa triển khai VPS.
 
 **Trạng thái lúc bàn giao:** Menu ngang, trang HTML và lệnh độ nhạy đã thêm vào source và thử bằng dữ liệu mô phỏng. Việc tải GitHub, trạng thái IPA mới và bản chạy VPS cần đối chiếu với commit/Actions; tài liệu không chứng nhận đã cài lên VPS.
+
+## Bổ sung ở build 8
+Trong tab Lệnh, bấm !menu, .nhac hoặc !icon để mở trang chỉnh riêng, rồi Lưu. Menu đổi được chữ kèm theo hoặc gửi danh sách dạng văn bản. Nhạc đổi lời nhắn và bật/tắt từng nguồn. Icon đổi lời nhắn hướng dẫn và chú thích cho ảnh được tạo. Phần Tin nhắn tự động dẫn tới màn cấu hình trả lời khách. App đời cũ chỉ hiện ba dòng hướng dẫn, không thể mở editor của lệnh có sẵn.
