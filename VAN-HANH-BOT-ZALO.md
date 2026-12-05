@@ -54,3 +54,16 @@
 
 ## Bổ sung ở build 8
 Trong tab Lệnh, bấm !menu, .nhac hoặc !icon để mở trang chỉnh riêng, rồi Lưu. Menu đổi được chữ kèm theo hoặc gửi danh sách dạng văn bản. Nhạc đổi lời nhắn và bật/tắt từng nguồn. Icon đổi lời nhắn hướng dẫn và chú thích cho ảnh được tạo. Phần Tin nhắn tự động dẫn tới màn cấu hình trả lời khách. App đời cũ chỉ hiện ba dòng hướng dẫn, không thể mở editor của lệnh có sẵn.
+
+## Bổ sung ở build 9
+- Chủ bot gõ .addbot ngay trong nhóm đã có tài khoản bot. Chỉ sau đó mới gọi được .menu/.ping nhóm. .removebot hủy đăng ký. Không tự tham gia nhóm, không bật trả lời khách trong nhóm, không xóa tin/kick. Chỉ tài khoản chủ đã xác thực được đăng ký và gọi lệnh nhóm.
+- Mô-đun cho VPS: console/group-registration.mjs. Gắn nó vào listener đã có, trước bridge chat riêng, cùng owner ID đã xác minh. Tệp đăng ký nhóm phải lưu bền vững và chỉ tài khoản chạy bot được đọc/ghi.
+- Lưu không đổi không làm đổi phiên bản; khi có cập nhật đồng thời, app ghép thay đổi thuộc các lệnh khác nhau. Nếu cùng một lệnh bị sửa cả hai phía, app giữ bản nháp và báo, không tự ghi đè.
+
+## Build 10: .mute và danh sách lệnh nhóm tự cập nhật
+- Trong nhóm đã đăng ký bằng `.addbot`, chủ bot gõ `.mute`, rồi trong 60 giây gửi **duy nhất một tag @ thật**. Không gõ tên thường, không @all, không đưa thêm nội dung. Lệnh không áp dụng ngoài nhóm, không cho thành viên thường thực hiện, không dùng lệnh kick/chặn khỏi nhóm hoặc đổi quyền toàn nhóm.
+- **Phiên bản kết nối hiện tại chưa có thao tác cấm chat riêng từng người đã xác minh.** Bot tiếp nhận lệnh nhưng báo chưa cấm chat. Không dùng `addGroupBlockedMember` (chặn khỏi nhóm), `lockSendMsg` (đổi quyền cả nhóm) hay `setMute` (tắt thông báo) thay cho cấm chat riêng.
+- Điểm nối `muteMember({api,group,uid})` chỉ dành cho bộ kết nối thực sự hỗ trợ cấm chat riêng, kiểm tra quyền quản trị và tư cách thành viên, rồi xác minh trạng thái trên Zalo trước khi trả về đúng `true`. Khi được xác minh, bot chỉ tag đúng người trong câu báo trung tính. Không bật API chưa xác minh.
+- Danh mục nhóm lấy từ `group-command-catalog.mjs`; menu nhóm và `GET /api/commands` dùng cùng danh mục. App build 10 đồng bộ khi mở tab Lệnh và mỗi 30 giây lúc đang xem tab, không thay bản nháp. Máy chủ phải trả trường `groupCommands` của build 10; gateway cũ cần cho trường này đi qua, không đổi cơ chế xác thực.
+- Bản mã nguồn đầy đủ bật bridge nhóm khi đặt `BOT_GROUPS_FILE` trỏ đến tệp JSON riêng, có thư mục tồn tại và bot được quyền ghi. **Đặt cả `OWNER_ZALO_ID` theo tài khoản chủ đã xác minh**, đừng đưa ID và thông tin phiên thật vào gói. Gắn duy nhất một listener. Mặc định không có adapter cấm chat riêng.
+- Thử tại máy phát triển: trong `command-studio` hoặc `console`, chạy `node command-studio.test.mjs`. Bài thử kiểm quyền chủ/nhóm, tag thật, hết hạn, tin trùng, kết quả có/không được xác nhận và trường hợp kết nối chưa hỗ trợ. Bài thử không gửi tin hay đổi quyền trên Zalo thật.
