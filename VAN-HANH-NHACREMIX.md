@@ -1,0 +1,8 @@
+# Bot Zalo · Bản vá máy chủ cho .nhacremix
+
+- Dùng cùng app iPhone Build 40. Sau khi triển khai, tệp nhập mới vẫn là MP3 tối đa 5 MB, được nén trên VPS thành AAC-LC mono 48 kb/s trong M4A, với thông tin phát ở đầu tệp. Không đổi tên bài hay thư viện. .nhac không thay đổi.
+- Bot kiểm tra có đọc được các byte đầu và đúng dung lượng tệp từ máy chủ Zalo trước khi tạo tin thoại. Nếu tệp không đọc được, bot dùng mẫu lỗi .nhacremix, không gửi ô thoại trống. Sau khi gửi voice mà kết quả không rõ, bot không tự gửi lại hoặc gửi link.
+- Bài đang có trong kho vẫn giữ nguyên, không tự ghi đè hay xóa. Không cần tải lại để thử bước kiểm tra. Nén dung lượng chỉ có hiệu lực trên bài thêm sau cập nhật. Tin thoại cũ không đổi.
+- Triển khai có kiểm soát: xác nhận cả gateway ghi kho và worker phát nhạc dùng module console tương ứng; sao lưu hai tệp `music-library.mjs` và `zalo-media.mjs`, đối chiếu với bản live, chép riêng thay đổi (không thay toàn bộ bot), kiểm tra `node --check`, xác nhận FFmpeg và đường dẫn kho hiện tại, rồi cập nhật đúng dịch vụ. Không chỉnh khóa, phiên Zalo hay dữ liệu kho. Nếu có lỗi tải trả về từ trước, xem log đã bỏ dữ liệu riêng và xác nhận proxy cho phép HTTP body đến 5 MB.
+- Kiểm tra sau triển khai bằng tệp nhạc hợp lệ được phép dùng và cuộc chat thử riêng: gọi lệnh mới một lần, trên iPhone nhấn Play và phải thấy thời lượng cũng như nghe được. Có thể hoàn tác bằng hai tệp sao lưu mà không đụng kho.
+- Kiểm thử cục bộ: 41/41 bài; thử upload HTTP đúng 5 MB, từ chối tệp vượt 5 MB, so sánh tệp nén và giải mã lại bằng FFmpeg; kiểm tra đường dẫn ở mức mô phỏng. Chưa thử trên iPhone thật. Thiết lập môi trường, khóa, media người dùng và dữ liệu live không có trong ZIP.
