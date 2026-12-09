@@ -68,6 +68,7 @@ struct CommandBook: Codable, Equatable {
     var groupCommands: [GroupCommandInfo]? = nil
     var legacyCommands: [LegacyCommandInfo]? = nil
     var legacyDisabled: [String]? = nil
+    var menuDescriptions: [String: String]? = nil
     var editableCommands: Bool? = nil
     var editableMenuImage: Bool? = nil
     var editableCommandReplies: Bool? = nil
@@ -97,6 +98,7 @@ struct CommandStudio: View {
     @State private var saveFailure = ""
     @State private var baseline: CommandBook?
     @State private var builtinEditor: BuiltinCommand?
+    @State private var descriptionEditor: MenuDescriptionTarget?
     @State private var editor: Int?
     @State private var showEditor = false
     @State private var confirmReload = false
@@ -108,7 +110,7 @@ struct CommandStudio: View {
     @State private var saving = false
 
     private var canAcceptServerBook: Bool {
-        bot.connected && !changed && !saving && !showEditor && builtinEditor == nil && !confirmReload
+        bot.connected && !changed && !saving && !showEditor && builtinEditor == nil && descriptionEditor == nil && !confirmReload
     }
 
     private enum Scope: String, CaseIterable, Identifiable {
@@ -208,6 +210,17 @@ struct CommandStudio: View {
         .onChange(of: canAcceptServerBook) { _, ready in
             if ready { acceptAutomaticBook(bot.commandBookSnapshot) }
         }
+        .sheet(item: $descriptionEditor) { target in
+            MenuDescriptionEditor(target: target, input: book?.menuDescriptions?[target.id] ?? "") { value in
+                guard var updated = book, var descriptions = updated.menuDescriptions else { return }
+                descriptions[target.id] = value.isEmpty ? nil : value
+                if descriptions == updated.menuDescriptions { return }
+                updated.menuDescriptions = descriptions
+                note = ""
+                saveFailure = ""
+                book = updated
+            }
+        }
         .sheet(item: $builtinEditor) { action in
             BuiltinCommandEditor(
                 action: action, options: currentOptions(action),
@@ -270,6 +283,8 @@ struct CommandStudio: View {
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
             }.contentShape(Rectangle())
         }.tint(.primary).disabled(bot.busy || saving || book == nil || (book?.editableCommands != true && !["menu", "nhac", "icon"].contains(action.rawValue)))
+        .swipeActions(edge: .leading, allowsFullSwipe: false) { descriptionControl(action.name, fallback: action.detail).tint(.blue) }
+        .contextMenu { descriptionControl(action.name, fallback: action.detail) }
     }
 
     private var canAddCommand: Bool {
@@ -420,12 +435,21 @@ struct CommandStudio: View {
             }
             .tint(.indigo)
             .padding(.horizontal, 10)
+            if book?.menuDescriptions != nil {
+                Label("Vuốt sang phải trên lệnh để sửa mô tả menu.", systemImage: "pencil.line")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+            } else if book != nil {
+                Text("Cần cập nhật máy chủ để sửa mô tả menu.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+            }
         }.padding(.vertical, 8)
     }
 
     @ViewBuilder private var legacySections: some View {
         let visible = legacy.filter {
-            matches($0.name, $0.detail, Shelf.forCommand($0).rawValue) && (!enabledOnly || isLegacyEnabled($0))
+            matches($0.name, $0.detail, menuDetail($0.name, $0.detail), Shelf.forCommand($0).rawValue) && (!enabledOnly || isLegacyEnabled($0))
         }
         if legacy.isEmpty && !isSearching && !enabledOnly {
             Section("Lệnh từ bot gốc") {
@@ -463,7 +487,7 @@ struct CommandStudio: View {
         groupCommands.filter { item in
             let action = groupAction(item)
             if scope == .all && action == .menu && matchingBuiltins.contains(.menu) { return false }
-            return matches(item.name, item.detail)
+            return matches(item.name, item.detail, menuDetail(item.name, item.detail))
                 && (!enabledOnly || book?.builtins?[action.rawValue]?.enabled != false)
         }
     }
@@ -476,6 +500,8 @@ struct CommandStudio: View {
                         ShareLink(item: item.name) {
                             entryBadge(item.name, detail: item.detail, icon: "shield.lefthalf.filled", color: .blue)
                         }.tint(.primary)
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) { descriptionControl(item.name, fallback: item.detail).tint(.blue) }
+                        .contextMenu { descriptionControl(item.name, fallback: item.detail) }
                     } else {
                         editButton(groupAction(item), icon: "person.2.fill", color: .indigo)
                     }
@@ -487,7 +513,7 @@ struct CommandStudio: View {
         if let book {
             let visible = book.commands.indices.filter { index in
                 let rule = book.commands[index]
-                return matches(rule.name, "!" + rule.name, rule.guide) && (!enabledOnly || rule.enabled)
+                return matches(rule.name, "!" + rule.name, rule.guide, menuDetail(rule.name, rule.guide)) && (!enabledOnly || rule.enabled)
             }
             if !visible.isEmpty || (!isSearching && !enabledOnly) {
                 Section("Lệnh riêng") {
@@ -508,6 +534,8 @@ struct CommandStudio: View {
                             }
                         }.tint(.primary)
                         .disabled(saving || bot.busy)
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) { descriptionControl("!" + rule.name, fallback: rule.guide).tint(.blue) }
+                        .contextMenu { descriptionControl("!" + rule.name, fallback: rule.guide) }
                     }.onDelete { offsets in
                         guard !saving, !bot.busy else { return }
                         note = ""
@@ -524,7 +552,7 @@ struct CommandStudio: View {
     }
     private var matchingBuiltins: [BuiltinCommand] {
         BuiltinCommand.allCases.filter {
-            matches($0.name, $0.detail) && (!enabledOnly ||
+            matches($0.name, $0.detail, menuDetail($0.name, $0.detail)) && (!enabledOnly ||
                 (book != nil && book?.builtins?[$0.rawValue]?.enabled != false))
         }
     }
@@ -539,12 +567,28 @@ struct CommandStudio: View {
     }
     private var hasSearchResults: Bool {
         (shows(.legacy) && legacy.contains {
-            matches($0.name, $0.detail, Shelf.forCommand($0).rawValue) && (!enabledOnly || isLegacyEnabled($0))
+            matches($0.name, $0.detail, menuDetail($0.name, $0.detail), Shelf.forCommand($0).rawValue) && (!enabledOnly || isLegacyEnabled($0))
         }) || (shows(.groups) && !visibleGroupCommands.isEmpty)
             || (shows(.custom) && (book?.commands.contains {
-                matches($0.name, "!" + $0.name, $0.guide) && (!enabledOnly || $0.enabled)
+                matches($0.name, "!" + $0.name, $0.guide, menuDetail($0.name, $0.guide)) && (!enabledOnly || $0.enabled)
             } ?? false))
             || (shows(.builtins) && !matchingBuiltins.isEmpty)
+    }
+    private func menuKey(_ name: String) -> String {
+        let token = name.split(whereSeparator: { $0.isWhitespace }).first ?? ""
+        return String(token.drop(while: { $0 == "." || $0 == "!" })).lowercased()
+    }
+    private func menuDetail(_ name: String, _ fallback: String) -> String {
+        book?.menuDescriptions?[menuKey(name)] ?? fallback
+    }
+    private func descriptionControl(_ name: String, fallback: String) -> some View {
+        let key = menuKey(name)
+        return Button {
+            descriptionEditor = .init(id: key, name: name, fallback: fallback)
+        } label: {
+            Label("Sửa mô tả", systemImage: "pencil.line")
+        }
+        .disabled(key.isEmpty || !bot.connected || bot.busy || saving || book?.menuDescriptions == nil)
     }
     private func entryBadge(_ name: String, detail: String, icon: String, color: Color) -> some View {
         HStack(alignment: .top, spacing: 11) {
@@ -556,7 +600,7 @@ struct CommandStudio: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(name).font(.system(.body, design: .monospaced).weight(.semibold)).foregroundStyle(.primary)
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                Text(menuDetail(name, detail)).font(.footnote).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 3)
     }
@@ -665,7 +709,8 @@ struct CommandStudio: View {
     private func combine(old: CommandBook, draft: CommandBook, latest: CommandBook) -> CommandBook? {
         guard let before = indexed(old.commands), let local = indexed(draft.commands),
               let remote = indexed(latest.commands), let entries = merge(before, local, remote),
-              let builtins = merge(old.builtins ?? [:], draft.builtins ?? [:], latest.builtins ?? [:]) else { return nil }
+              let builtins = merge(old.builtins ?? [:], draft.builtins ?? [:], latest.builtins ?? [:]),
+              let descriptions = merge(old.menuDescriptions ?? [:], draft.menuDescriptions ?? [:], latest.menuDescriptions ?? [:]) else { return nil }
         let oldDisabled = Set(old.legacyDisabled ?? [])
         let localDisabled = Set(draft.legacyDisabled ?? [])
         var disabled = Set(latest.legacyDisabled ?? [])
@@ -676,7 +721,51 @@ struct CommandStudio: View {
         var pending = entries
         var ordered = (draft.commands + latest.commands).compactMap { pending.removeValue(forKey: $0.name.lowercased()) }
         ordered.append(contentsOf: pending.sorted { $0.key < $1.key }.map { $0.value })
-        return CommandBook(rev: latest.rev, commands: ordered, builtins: builtins.isEmpty ? nil : builtins, groupCommands: latest.groupCommands, legacyCommands: latest.legacyCommands, legacyDisabled: mergedDisabled, editableCommands: latest.editableCommands, editableMenuImage: latest.editableMenuImage, editableCommandReplies: latest.editableCommandReplies, editableCustomCommandVideo: latest.editableCustomCommandVideo, soundcloudSearch: latest.soundcloudSearch, editableBakhiRatings: latest.editableBakhiRatings, commandTextCatalog: latest.commandTextCatalog)
+        return CommandBook(rev: latest.rev, commands: ordered, builtins: builtins.isEmpty ? nil : builtins, groupCommands: latest.groupCommands, legacyCommands: latest.legacyCommands, legacyDisabled: mergedDisabled, menuDescriptions: latest.menuDescriptions == nil ? nil : descriptions, editableCommands: latest.editableCommands, editableMenuImage: latest.editableMenuImage, editableCommandReplies: latest.editableCommandReplies, editableCustomCommandVideo: latest.editableCustomCommandVideo, soundcloudSearch: latest.soundcloudSearch, editableBakhiRatings: latest.editableBakhiRatings, commandTextCatalog: latest.commandTextCatalog)
+    }
+}
+
+private struct MenuDescriptionTarget: Identifiable {
+    let id: String
+    let name: String
+    let fallback: String
+}
+
+private struct MenuDescriptionEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let target: MenuDescriptionTarget
+    @State var input: String
+    let onDone: (String) -> Void
+
+    private var clean: String {
+        input.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Mô tả trên menu") {
+                    Text(target.name).font(.system(.body, design: .monospaced).bold())
+                    TextField("Nhập mô tả", text: $input, axis: .vertical)
+                        .lineLimit(2...4)
+                    Text("\(clean.utf16.count)/140 ký tự")
+                        .foregroundStyle(clean.utf16.count > 140 ? Color.red : Color.secondary)
+                    Text("Để trống để dùng mô tả mặc định. Không đổi cú pháp hay tin trả lời.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Xem trước") {
+                    Text(clean.isEmpty ? target.fallback : clean)
+                }
+            }
+            .navigationTitle("Sửa mô tả")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Hủy", role: .cancel) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { onDone(clean); dismiss() }.disabled(clean.utf16.count > 140)
+                }
+            }
+        }
     }
 }
 

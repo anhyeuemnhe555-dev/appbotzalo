@@ -19,8 +19,8 @@ targets:
         PRODUCT_NAME: BotZaloAdmin
         TARGETED_DEVICE_FAMILY: 1
         SWIFT_VERSION: 5.0
-        MARKETING_VERSION: "2.1.6"
-        CURRENT_PROJECT_VERSION: 48
+        MARKETING_VERSION: "2.1.7"
+        CURRENT_PROJECT_VERSION: 49
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "Bot Zalo $(MARKETING_VERSION)"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

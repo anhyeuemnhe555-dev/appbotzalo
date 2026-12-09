@@ -622,15 +622,21 @@ final class BotStore: ObservableObject {
             let commands: [CommandEntry]
             let builtins: [String: BuiltinOptions]?
             let legacyDisabled: [String]?
+            let menuDescriptions: [String: String]?
         }
         let payload = CommandWrite(rev: draft.rev, commands: draft.commands,
                                    builtins: draft.builtins == previous?.builtins ? nil : draft.builtins,
-                                   legacyDisabled: draft.legacyDisabled == previous?.legacyDisabled ? nil : draft.legacyDisabled)
+                                   legacyDisabled: draft.legacyDisabled == previous?.legacyDisabled ? nil : draft.legacyDisabled,
+                                   menuDescriptions: draft.menuDescriptions == previous?.menuDescriptions ? nil : draft.menuDescriptions)
         var value: CommandBook?
         await perform {
             value = try await api.send("/api/commands", method: "POST", body: JSONEncoder().encode(payload))
         }
         guard commandSessionID == session, let value else { return nil }
+        if let requested = payload.menuDescriptions, value.menuDescriptions != requested {
+            error = "Máy chủ chưa xác nhận mô tả menu. Bản nháp vẫn còn để thử lại."
+            return nil
+        }
         // Older backends may return a smaller document on POST than GET.
         let snapshot = value.includingMissingReadMetadata(from: commandBookSnapshot ?? previous)
         publishCommandBook(snapshot)
