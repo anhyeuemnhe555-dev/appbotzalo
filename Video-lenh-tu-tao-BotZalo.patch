@@ -1,0 +1,57 @@
+--- a/console/command-runtime.mjs
++++ b/console/command-runtime.mjs
+@@ -4,29 +4,30 @@
+ // image decoder (e.g. sharp with limitInputPixels). No arbitrary URL fetch.
+ export function makeCustomCommandHandler({read,decodeImage,deliverVideo,now=Date.now,onError=()=>{}}){
+  const seen=new Map(), last=new Map();let sending=false,previous=0;
+- return async (api,m)=>{
+-  if(m?.type!==0||typeof m.data?.content!=='string'||!/^([!.])[a-z][a-z0-9_-]{0,23}$/i.test(m.data.content.trim()))return false;
++ return async (api,m,{allowGroupVideo=false}={})=>{
++  const isGroup=m?.type===1;
++  if((m?.type!==0&&!(isGroup&&allowGroupVideo))||typeof m.data?.content!=='string'||!/^([!.])[a-z][a-z0-9_-]{0,23}$/i.test(m.data.content.trim()))return false;
+   const d=m.data,chat=String(m.threadId??''),actor=String(d.uidFrom??''),own=String(api.getOwnId()??'');
+   if(![chat,actor,own].every(id=>/^\d{1,32}$/.test(id)))return false;
+-  if(m.isSelf===true?actor!==own:actor===own||chat!==actor)return false;
++  if(m.isSelf===true?actor!==own:actor===own||(!isGroup&&chat!==actor))return false;
+   const raw=String(d.ts??''),id=String(d.msgId??d.cliMsgId??''),at=now();
+   if(!/^\d{10}(?:\d{3})?$/.test(raw)||!/^\d{1,48}$/.test(id)||Math.abs(at-Number(raw)*(raw.length===10?1000:1))>35000)return false;
+   const key=chat+':'+id;
+   try{
+    const rule=findCommand(await read(),d.content);
+-   if(!rule)return false;
++   if(!rule||(isGroup&&!rule.videoId))return false;
+    if(seen.has(key)||sending||at-previous<3000||at-(last.get(chat)??0)<10000)return true;
+    seen.set(key,at);last.set(chat,at);previous=at;sending=true;
+    for(const map of [seen,last])if(map.size>512)map.delete(map.keys().next().value);
+    try{
+-    if(rule.videoId&&await deliverVideo?.(rule.videoId,api,chat,0,rule.reply))return true;
++    if(rule.videoId&&await deliverVideo?.(rule.videoId,api,chat,m.type,rule.reply))return true;
+     if(rule.videoId&&!rule.reply)return true;
+     let payload=rule.reply;
+     if(rule.image){
+      const {data,width,height}=await decodeImage(Buffer.from(rule.image,'base64'));
+      payload={msg:rule.reply,attachments:[{data,filename:'reply.jpg',metadata:{totalSize:data.length,width,height}}]};
+     }
+-    await api.sendMessage(payload,chat,0);
++    await api.sendMessage(payload,chat,m.type);
+    }finally{sending=false;}
+   }catch{onError();}
+   return true;
+--- a/console/zalo-bridge.mjs
++++ b/console/zalo-bridge.mjs
+@@ -53,7 +53,14 @@
+   if(!allowed)return !!command;
+   if(bakhi&&await bakhi(api,m))return true;
+   if(isGroup){
+-   if(!(sensitivity!==null||remix)||typeof registry!=='function')return false;
++   if(sensitivity===null&&!remix){
++    // commandAccess above already verified bot owner/admin. Require a registered
++    // group, and limit this new group path to custom commands with a video.
++    if(!customVideo||!command||typeof registeredSensitivityGroup!=='function')return false;
++    try{if(await registeredSensitivityGroup(chat)!==true)return false;}catch{return false;}
++    return custom(api,m,{allowGroupVideo:true});
++   }
++   if(typeof registry!=='function')return false;
+    try{if(await registry(chat)!==true)return true;}catch{return true;}
+   }
+   const menu=/^[!.](menu|help)$/i.test(t.trim()),music=parseVoiceMusic(t);
