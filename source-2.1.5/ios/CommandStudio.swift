@@ -272,9 +272,64 @@ struct CommandStudio: View {
         }.tint(.primary).disabled(bot.busy || saving || book == nil || (book?.editableCommands != true && !["menu", "nhac", "icon"].contains(action.rawValue)))
     }
 
+    private var canAddCommand: Bool {
+        bot.connected && !bot.busy && !saving && (book?.commands.count ?? 24) < 24
+    }
+
+    private var connectionLabel: String {
+        if !bot.connected { return "Chưa kết nối" }
+        return book == nil ? "Đang chờ danh sách lệnh" : "Đã kết nối máy chủ"
+    }
+
+    private var commandOverview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(connectionLabel, systemImage: bot.connected && book != nil ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(bot.connected && book != nil ? Color.teal : Color.secondary)
+            Text("Trung tâm lệnh")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text("Tìm lệnh, sửa nội dung bot gửi hoặc tạo lệnh riêng.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                editor = nil
+                showEditor = true
+            } label: {
+                Label("Tạo lệnh mới", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color(uiColor: .systemBlue))
+            .disabled(!canAddCommand)
+            if (book?.commands.count ?? 0) >= 24 {
+                Text("Đã đạt giới hạn 24 lệnh riêng.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(Color(uiColor: .systemBlue).opacity(0.18))
+                .allowsHitTesting(false)
+        }
+    }
+
     private var commandList: some View {
         List {
             Section {
+                if scope == .all && !isSearching && !enabledOnly {
+                    commandOverview
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
                 filters
                     .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 1, trailing: 0))
                     .listRowBackground(Color.clear)
@@ -291,15 +346,17 @@ struct CommandStudio: View {
                         .foregroundStyle(.green)
                 }
             }
-            Section("Kho ảnh và video") {
-                NavigationLink { AllCommandMediaGallery() } label: {
-                    Label("Xem toàn bộ ảnh và video đã tải lên", systemImage: "photo.on.rectangle.angled")
-                }.disabled(!bot.connected)
-            }
-            if shows(.legacy) { legacySections }
             if shows(.groups) { groupSection }
             if shows(.custom) { customSection }
             if shows(.builtins) { builtinSection }
+            if shows(.legacy) { legacySections }
+            if scope == .all && !isSearching && !enabledOnly {
+                Section("Kho ảnh và video") {
+                    NavigationLink { AllCommandMediaGallery() } label: {
+                        Label("Xem toàn bộ ảnh và video đã tải lên", systemImage: "photo.on.rectangle.angled")
+                    }.disabled(!bot.connected)
+                }
+            }
             if scope == .all && !isSearching && !enabledOnly {
                 Section("Tin nhắn tự động") {
                     NavigationLink { ReplyRulesView() } label: {
@@ -319,7 +376,7 @@ struct CommandStudio: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("Tìm tên lệnh hoặc mô tả", text: $query)
+            TextField("Tìm lệnh, ví dụ .welcome", text: $query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -348,9 +405,9 @@ struct CommandStudio: View {
                             Label(choice.rawValue, systemImage: choice.icon)
                                 .font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
+                                .frame(minHeight: 44)
                                 .foregroundStyle(scope == choice ? Color.white : Color.primary)
-                                .background(scope == choice ? Color.indigo : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                                .background(scope == choice ? Color(uiColor: .systemBlue) : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(scope == choice ? [.isSelected] : [])
@@ -459,7 +516,7 @@ struct CommandStudio: View {
                     if !isSearching {
                         Button { editor = nil; showEditor = true } label: {
                             Label("Thêm lệnh riêng", systemImage: "plus.circle.fill")
-                        }.disabled(book.commands.count >= 24 || saving || bot.busy)
+                        }.disabled(!canAddCommand)
                     }
                 }
             }
@@ -498,7 +555,7 @@ struct CommandStudio: View {
                 .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(name).font(.system(.subheadline, design: .monospaced).weight(.semibold)).foregroundStyle(.primary)
+                Text(name).font(.system(.body, design: .monospaced).weight(.semibold)).foregroundStyle(.primary)
                 Text(detail).font(.footnote).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 3)
