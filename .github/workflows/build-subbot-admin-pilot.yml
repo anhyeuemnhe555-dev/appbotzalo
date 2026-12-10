@@ -1,0 +1,57 @@
+name: Build Bot Zalo Admin Pilot IPA (unsigned)
+on:
+  push:
+    branches: ['tiwen/bot-zalo-phu-pilot']
+    paths:
+      - '.github/workflows/build-subbot-admin-pilot.yml'
+      - 'Bot-Zalo-Phu-MVP-Public.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout verified source branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify and unpack pilot
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' fdea15aec052baaef776b1aac967da70c5b2c6e6a040e0762fcfc79e159cbb8 Bot-Zalo-Phu-MVP-Public.zip | shasum -a 256 -c -
+          unzip -q Bot-Zalo-Phu-MVP-Public.zip -d pilot
+          python3 pilot/ios/Tests/check_project.py
+      - name: Build physical iPhone target without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project pilot/ios/BotZaloAdmin.xcodeproj -scheme BotZaloAdmin \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/subbot-derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package and verify unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/subbot-derived/Build/Products/Release-iphoneos/BotZaloAdmin.app"
+          test -f "$app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.criperlegend.botzaloadmin
+          xcrun lipo -verify_arch arm64 "$app/BotZaloAdmin"
+          mkdir -p out stage/Payload
+          ditto "$app" stage/Payload/BotZaloAdmin.app
+          (cd stage && zip -q -r ../out/BotZaloAdmin-Pilot-unsigned.ipa Payload)
+          unzip -tq out/BotZaloAdmin-Pilot-unsigned.ipa
+          (cd out && shasum -a 256 BotZaloAdmin-Pilot-unsigned.ipa > SHA256SUMS.txt)
+      - name: Upload IPA and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: BotZaloAdmin-Pilot-unsigned
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
