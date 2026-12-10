@@ -42,7 +42,7 @@ jobs:
           app="$RUNNER_TEMP/subbot-derived/Build/Products/Release-iphoneos/BotZaloAdmin.app"
           test -f "$app/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.criperlegend.botzaloadmin
-          xcrun lipo -verify_arch arm64 "$app/BotZaloAdmin"
+          xcrun lipo "$app/BotZaloAdmin" -verify_arch arm64
           mkdir -p out stage/Payload
           ditto "$app" stage/Payload/BotZaloAdmin.app
           (cd stage && zip -q -r ../out/BotZaloAdmin-Pilot-unsigned.ipa Payload)
