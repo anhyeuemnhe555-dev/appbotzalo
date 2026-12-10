@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          printf '%s  %s\n' fdea15aec052baaef776b1aac967da70c5b2c6e6a040e0762fcfc79e159cbb8 Bot-Zalo-Phu-MVP-Public.zip | shasum -a 256 -c -
+          printf '%s  %s\n' fdea15aec052baabef776b1aac967da70c5b2c6e6a040e0762fcfc79e159cbb8 Bot-Zalo-Phu-MVP-Public.zip | shasum -a 256 -c -
           unzip -q Bot-Zalo-Phu-MVP-Public.zip -d pilot
           python3 pilot/ios/Tests/check_project.py
       - name: Build physical iPhone target without signing
