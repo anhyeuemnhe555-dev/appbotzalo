@@ -354,7 +354,7 @@ final class BotStore: ObservableObject {
 
     func uploadCustomCommandVideo(_ data: Data) async throws -> String {
         guard let api, connected else { throw APIError.authorization }
-        guard (12...20_000_000).contains(data.count) else { throw APIError.invalidResponse }
+        guard (12...CustomCommandVideoLimits.maxBytes).contains(data.count) else { throw APIError.invalidResponse }
         struct Receipt: Decodable { let id: String }
         let value: Receipt
         do {

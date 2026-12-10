@@ -914,7 +914,7 @@ private struct CommandEditor: View {
                         Button { chooseVideoFile = true } label: {
                             Label("Chọn video MP4 từ Tệp", systemImage: "folder")
                         }.disabled(loading)
-                        Text("Mỗi lệnh gửi tối đa một ảnh hoặc một video cùng câu trả lời. Video MP4 dài 10–20 giây, tối đa 20 MB.")
+                        Text("Mỗi lệnh gửi tối đa một ảnh hoặc một video cùng câu trả lời. Video MP4 dài 10–40 giây, tối đa 40 MB.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         Text("Cập nhật máy chủ để có thể thêm video cho lệnh riêng.")
@@ -1027,15 +1027,20 @@ private struct CommandEditor: View {
 
 
 
+enum CustomCommandVideoLimits {
+    static let maxBytes = 40_000_000
+    static let maxSeconds = 40.0
+}
+
 private struct SelectedClip: Transferable {
     let data: Data
     static let maxBytes = 20_000_000
 
-    static func checkDuration(at url: URL) async throws {
+    static func checkDuration(at url: URL, maxSeconds: Double) async throws {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let duration = try await asset.load(.duration)
         let seconds = duration.seconds
-        guard seconds.isFinite, (10.0...20.0).contains(seconds) else { throw MediaPickerError.invalidDuration }
+        guard seconds.isFinite, (10.0...maxSeconds).contains(seconds) else { throw MediaPickerError.invalidDuration(maxSeconds: Int(maxSeconds)) }
     }
 
     static func checkDropped(_ data: Data) async throws {
@@ -1044,24 +1049,26 @@ private struct SelectedClip: Transferable {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: url) }
         try data.write(to: url, options: .atomic)
-        try await checkDuration(at: url)
+        try await checkDuration(at: url, maxSeconds: 20)
     }
 
-    static func read(from url: URL) async throws -> SelectedClip {
+    static func read(from url: URL, custom: Bool = true) async throws -> SelectedClip {
+        let byteLimit = custom ? CustomCommandVideoLimits.maxBytes : maxBytes
+        let clipError = custom ? MediaPickerError.invalidCustomClip : MediaPickerError.invalidClip
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true, let size = info.fileSize,
-              (12...maxBytes).contains(size) else { throw MediaPickerError.invalidClip }
+              (12...byteLimit).contains(size) else { throw clipError }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var data = Data()
-        while data.count <= maxBytes {
-            guard let part = try file.read(upToCount: min(262_144, maxBytes + 1 - data.count)),
+        while data.count <= byteLimit {
+            guard let part = try file.read(upToCount: min(262_144, byteLimit + 1 - data.count)),
                   !part.isEmpty else { break }
             data.append(part)
         }
-        guard data.count >= 12, data.count <= maxBytes,
-              data.subdata(in: 4..<8) == Data("ftyp".utf8) else { throw MediaPickerError.invalidClip }
-        try await checkDuration(at: url)
+        guard data.count >= 12, data.count <= byteLimit,
+              data.subdata(in: 4..<8) == Data("ftyp".utf8) else { throw clipError }
+        try await checkDuration(at: url, maxSeconds: custom ? CustomCommandVideoLimits.maxSeconds : 20)
         return SelectedClip(data: data)
     }
 
@@ -1072,12 +1079,24 @@ private struct SelectedClip: Transferable {
     }
 }
 
+private struct SelectedStockClip: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { source in
+            let clip = try await SelectedClip.read(from: source.file, custom: false)
+            return SelectedStockClip(data: clip.data)
+        }
+    }
+}
+
 private enum MediaPickerError: LocalizedError {
-    case invalidClip, invalidDuration, invalidPhoto
+    case invalidClip, invalidCustomClip, invalidDuration(maxSeconds: Int), invalidPhoto
     var errorDescription: String? {
         switch self {
         case .invalidClip: return "Chọn video MP4 tối đa 20 MB."
-        case .invalidDuration: return "Video phải dài từ 10 đến 20 giây."
+        case .invalidCustomClip: return "Chọn video MP4 tối đa 40 MB."
+        case .invalidDuration(let maxSeconds): return "Video phải dài từ 10 đến \(maxSeconds) giây."
         case .invalidPhoto: return "Không đọc được ảnh hoặc ảnh quá lớn."
         }
     }
@@ -1298,7 +1317,7 @@ private struct CommandMediaSection: View {
 
     @MainActor private func loadMedia(_ item: PhotosPickerItem) async throws -> Data {
         if video {
-            guard let clip = try await item.loadTransferable(type: SelectedClip.self)
+            guard let clip = try await item.loadTransferable(type: SelectedStockClip.self)
                 else { throw MediaPickerError.invalidClip }
             return clip.data
         }
