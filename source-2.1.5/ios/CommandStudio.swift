@@ -60,6 +60,49 @@ struct CommandTextInfo: Codable, Equatable, Identifiable {
     let label: String
     let standard: String
     let variables: [String]
+    let surface: String?
+    let limit: Int?
+    let multiline: Bool?
+
+    private enum CodingKeys: String, CodingKey { case id, label, standard, variables, surface, limit, multiline }
+
+    init(from decoder: Decoder) throws {
+        let value = try? decoder.container(keyedBy: CodingKeys.self)
+        id = (try? value?.decode(String.self, forKey: .id)) ?? ""
+        label = (try? value?.decode(String.self, forKey: .label)) ?? ""
+        standard = (try? value?.decode(String.self, forKey: .standard)) ?? ""
+        variables = (try? value?.decode([String].self, forKey: .variables)) ?? []
+        // A future surface/editor type is ignored without discarding the command book.
+        surface = value?.contains(.surface) == true
+            ? ((try? value?.decode(String.self, forKey: .surface)) ?? "unsupported") : nil
+        limit = value?.contains(.limit) == true
+            ? ((try? value?.decode(Int.self, forKey: .limit)) ?? 0) : nil
+        multiline = try? value?.decode(Bool.self, forKey: .multiline)
+    }
+
+    var maximum: Int { min(400, max(1, limit ?? 400)) }
+    var isCardText: Bool { surface == "card" }
+    var isSupported: Bool {
+        (surface == nil || surface == "reply" || surface == "card")
+            && (1...400).contains(limit ?? 400) && !label.isEmpty && label.utf16.count <= 160
+            && standard.utf16.count <= maximum && variables.count <= 8
+            && variables.allSatisfy { $0.range(of: #"^[a-z][a-zA-Z0-9]{0,31}$"#, options: .regularExpression) != nil }
+            && id.range(of: #"^[A-Za-z][A-Za-z0-9_-]{0,47}$"#, options: .regularExpression) != nil
+    }
+}
+struct ServerCommandInfo: Codable, Equatable {
+    let key: String
+    let name: String
+    let detail: String
+
+    private enum CodingKeys: String, CodingKey { case key, name, detail }
+
+    init(from decoder: Decoder) throws {
+        let value = try? decoder.container(keyedBy: CodingKeys.self)
+        key = (try? value?.decode(String.self, forKey: .key)) ?? ""
+        name = (try? value?.decode(String.self, forKey: .name)) ?? ""
+        detail = (try? value?.decode(String.self, forKey: .detail)) ?? ""
+    }
 }
 struct CommandBook: Codable, Equatable {
     var rev = "0"
@@ -76,6 +119,7 @@ struct CommandBook: Codable, Equatable {
     var soundcloudSearch: Bool? = nil
     var editableBakhiRatings: Bool? = nil
     var commandTextCatalog: [String: [CommandTextInfo]]? = nil
+    var serverCommands: [ServerCommandInfo]? = nil
 
     func includingMissingReadMetadata(from read: Self?) -> Self {
         var value = self
@@ -88,6 +132,7 @@ struct CommandBook: Codable, Equatable {
         value.soundcloudSearch = value.soundcloudSearch ?? read?.soundcloudSearch
         value.editableBakhiRatings = value.editableBakhiRatings ?? read?.editableBakhiRatings
         value.commandTextCatalog = value.commandTextCatalog ?? read?.commandTextCatalog
+        value.serverCommands = value.serverCommands ?? read?.serverCommands
         return value
     }
 }
@@ -228,13 +273,20 @@ struct CommandStudio: View {
                 editableCommandReplies: book?.editableCommandReplies == true,
                 editableBakhiRatings: book?.editableBakhiRatings == true,
                 soundcloudSearch: book?.soundcloudSearch == true,
-                commandTexts: book?.commandTextCatalog?[action.rawValue] ?? []
-            ) { settings in
+                commandTexts: editableTextFields(action.rawValue),
+                menuDescription: editableMenuDescription(for: action.name)
+            ) { settings, description in
                 guard var current = book else { return }
-                var all = current.builtins ?? [:]
-                all[action.rawValue] = settings
-                current.builtins = all
-                if action.rawValue.hasPrefix("legacy-") {
+                if settings != currentOptions(action) {
+                    var all = current.builtins ?? [:]
+                    all[action.rawValue] = settings
+                    current.builtins = all
+                }
+                let key = menuKey(action.name)
+                if let description, !key.isEmpty, current.menuDescriptions != nil {
+                    current.menuDescriptions?[key] = description.isEmpty ? nil : description
+                }
+                if settings.enabled != currentOptions(action).enabled && action.rawValue.hasPrefix("legacy-") {
                     let key = String(action.rawValue.dropFirst(7))
                     var disabled = Set(current.legacyDisabled ?? [])
                     if settings.enabled { disabled.remove(key) } else { disabled.insert(key) }
@@ -274,6 +326,17 @@ struct CommandStudio: View {
             options.enabled = false
         }
         return options
+    }
+    private func editableMenuDescription(for name: String) -> String? {
+        let key = menuKey(name)
+        guard !key.isEmpty, let descriptions = book?.menuDescriptions else { return nil }
+        return descriptions[key] ?? ""
+    }
+    private func editableTextFields(_ key: String) -> [CommandTextInfo] {
+        var seen = Set<String>()
+        return (book?.commandTextCatalog?[key] ?? []).filter {
+            $0.isSupported && seen.insert($0.id).inserted
+        }
     }
     private func editButton(_ action: BuiltinCommand, icon: String, color: Color) -> some View {
         Button { builtinEditor = action } label: {
@@ -496,7 +559,8 @@ struct CommandStudio: View {
             Section("Lệnh quản trị nhóm") {
                 ForEach(visibleGroupCommands) { item in
                     let key = groupAction(item).rawValue
-                    if key == "group-onall" || key == "group-blockspam" {
+                    if (key == "group-onall" || key == "group-blockspam") &&
+                        editableTextFields(key).isEmpty {
                         ShareLink(item: item.name) {
                             entryBadge(item.name, detail: item.detail, icon: "shield.lefthalf.filled", color: .blue)
                         }.tint(.primary)
@@ -551,7 +615,21 @@ struct CommandStudio: View {
         }
     }
     private var matchingBuiltins: [BuiltinCommand] {
-        BuiltinCommand.allCases.filter {
+        var all = BuiltinCommand.allCases
+        var keys = Set(all.map(\.rawValue))
+        var names = Set(all.map { menuKey($0.name) })
+        names.formUnion(groupCommands.map { menuKey($0.name) })
+        names.formUnion(legacy.map { menuKey($0.name) })
+        names.formUnion((book?.commands ?? []).map { menuKey($0.name) })
+        for item in (book?.serverCommands ?? []).prefix(40) {
+            guard item.key.range(of: #"^server-[a-z][a-z0-9_-]{0,23}$"#, options: .regularExpression) != nil,
+                  item.name.range(of: #"^[.!][a-z][a-z0-9_-]{0,23}$"#, options: .regularExpression) != nil,
+                  !keys.contains(item.key), !names.contains(menuKey(item.name)) else { continue }
+            keys.insert(item.key)
+            names.insert(menuKey(item.name))
+            all.append(.init(rawValue: item.key, name: item.name, detail: item.detail))
+        }
+        return all.filter {
             matches($0.name, $0.detail, menuDetail($0.name, $0.detail)) && (!enabledOnly ||
                 (book != nil && book?.builtins?[$0.rawValue]?.enabled != false))
         }
@@ -721,7 +799,7 @@ struct CommandStudio: View {
         var pending = entries
         var ordered = (draft.commands + latest.commands).compactMap { pending.removeValue(forKey: $0.name.lowercased()) }
         ordered.append(contentsOf: pending.sorted { $0.key < $1.key }.map { $0.value })
-        return CommandBook(rev: latest.rev, commands: ordered, builtins: builtins.isEmpty ? nil : builtins, groupCommands: latest.groupCommands, legacyCommands: latest.legacyCommands, legacyDisabled: mergedDisabled, menuDescriptions: latest.menuDescriptions == nil ? nil : descriptions, editableCommands: latest.editableCommands, editableMenuImage: latest.editableMenuImage, editableCommandReplies: latest.editableCommandReplies, editableCustomCommandVideo: latest.editableCustomCommandVideo, soundcloudSearch: latest.soundcloudSearch, editableBakhiRatings: latest.editableBakhiRatings, commandTextCatalog: latest.commandTextCatalog)
+        return CommandBook(rev: latest.rev, commands: ordered, builtins: builtins.isEmpty ? nil : builtins, groupCommands: latest.groupCommands, legacyCommands: latest.legacyCommands, legacyDisabled: mergedDisabled, menuDescriptions: latest.menuDescriptions == nil ? nil : descriptions, editableCommands: latest.editableCommands, editableMenuImage: latest.editableMenuImage, editableCommandReplies: latest.editableCommandReplies, editableCustomCommandVideo: latest.editableCustomCommandVideo, soundcloudSearch: latest.soundcloudSearch, editableBakhiRatings: latest.editableBakhiRatings, commandTextCatalog: latest.commandTextCatalog, serverCommands: latest.serverCommands)
     }
 }
 
@@ -2241,6 +2319,7 @@ private struct BuiltinCommandEditor: View {
     let editableBakhiRatings: Bool
     let soundcloudSearch: Bool
     let commandTexts: [CommandTextInfo]
+    @State var menuDescription: String?
     @State private var remixPicker: RemixDocumentRequest?
     @State private var sampleBakhiScore = 112.0
 
@@ -2320,6 +2399,15 @@ private struct BuiltinCommandEditor: View {
         isBakhi && editableBakhiRatings && (options.bakhiRatings?.values.contains { $0.utf16.count > 160 } ?? false)
     }
 
+    private var isStatusOnlyGroupCommand: Bool {
+        ["group-onall", "group-blockspam"].contains(action.rawValue)
+    }
+    private var cleanMenuDescription: String? {
+        menuDescription.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+    }
+    private var menuDescriptionBinding: Binding<String> {
+        Binding(get: { menuDescription ?? "" }, set: { menuDescription = $0 })
+    }
     private var isGroupSwitch: Bool {
         ["legacy-welcome", "legacy-goodbye", "legacy-chananh", "legacy-chanlink", "legacy-chanfile", "legacy-chantuc", "legacy-onall"].contains(action.rawValue)
     }
@@ -2417,17 +2505,29 @@ private struct BuiltinCommandEditor: View {
     private func outgoingText(_ id: String) -> Binding<String> {
         Binding(get: { options.texts?[id] ?? "" }, set: { newValue in
             var texts = options.texts ?? [:]
-            texts[id] = newValue.isEmpty ? nil : newValue
+            let value = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            texts[id] = value.isEmpty ? nil : value
             options.texts = texts.isEmpty ? nil : texts
         })
     }
     private func preservesTokens(_ def: CommandTextInfo, _ value: String) -> Bool {
+        guard value.utf16.count <= def.maximum else { return false }
         if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        guard value.utf16.count <= 400,
+        let disallowed = def.multiline == true
+            ? #"[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]"#
+            : #"[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]"#
+        guard (!def.isCardText || value.range(of: disallowed, options: .regularExpression) == nil),
               let regex = try? NSRegularExpression(pattern: #"\{([a-z][a-zA-Z0-9]{0,31})\}"#) else { return false }
         let matches = regex.matches(in: value, range: NSRange(value.startIndex..., in: value))
         let keys = matches.compactMap { match in Range(match.range(at: 1), in: value).map { String(value[$0]) } }
         return keys.sorted() == def.variables.sorted()
+    }
+    private func bakhiCardSample(_ id: String, fallback: String) -> String {
+        guard let field = commandTexts.first(where: { $0.isCardText && $0.id == id }) else { return fallback }
+        let custom = options.texts?[id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (custom.isEmpty ? field.standard : custom)
+            .replacingOccurrences(of: "{diem}", with: String(bakhiScore))
+            .replacingOccurrences(of: "{ten}", with: "Người bạn tag")
     }
     private var invalidCommandTexts: Bool {
         commandTexts.contains { !preservesTokens($0, options.texts?[$0.id] ?? "") }
@@ -2454,7 +2554,7 @@ private struct BuiltinCommandEditor: View {
     private var menuTheme: Binding<String> {
         Binding(get: { options.menuTheme ?? "midnight" }, set: { options.menuTheme = $0 })
     }
-    var commit: (BuiltinOptions) -> Void
+    let commit: (BuiltinOptions, String?) -> Void
 
     private let glassInk = Color(red: 0.20, green: 0.24, blue: 0.30)
 
@@ -2503,8 +2603,8 @@ private struct BuiltinCommandEditor: View {
                 .frame(width: 68, height: 56)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 7) {
-                    bakhiGlassLettering("Người bạn tag", font: .title3.weight(.black))
-                    bakhiGlassLettering("\(bakhiScore)/100", font: .title2.weight(.black).monospacedDigit())
+                    bakhiGlassLettering(bakhiCardSample("cardMember", fallback: "Người bạn tag"), font: .title3.weight(.black))
+                    bakhiGlassLettering(bakhiCardSample("cardScore", fallback: "\(bakhiScore)/100"), font: .title2.weight(.black).monospacedDigit())
                         .lineLimit(1).minimumScaleFactor(0.62)
                     bakhiGlassLettering(bakhiRatingText(selectedBakhiBand), font: .caption)
                 }
@@ -2561,9 +2661,37 @@ private struct BuiltinCommandEditor: View {
         }
     }
 
+    private func textSection(_ title: String, fields: [CommandTextInfo]) -> some View {
+        Section(title) {
+            ForEach(fields) { item in
+                let configured = options.texts?[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                ReplyPreviewEditRow(title: item.label, preview: configured.isEmpty ? item.standard : configured,
+                                    limit: item.maximum, defaultDraft: item.standard,
+                                    insertToken: item.variables.count == 1 ? item.variables.first.map { "{" + $0 + "}" } : nil,
+                                    template: outgoingText(item.id))
+                if !item.variables.isEmpty {
+                    Label(item.variables.map { "{" + $0 + "}" }.joined(separator: " · "), systemImage: "lock")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("Để trống dùng mặc định. Các biến mẫu được bot thay bằng giá trị thật.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                if let description = cleanMenuDescription {
+                    Section("Mô tả trên menu") {
+                        TextField("Dùng mô tả mặc định", text: menuDescriptionBinding, axis: .vertical)
+                            .lineLimit(2...4)
+                        Text("\(description.utf16.count)/140 ký tự")
+                            .font(.caption).foregroundStyle(description.utf16.count > 140 ? Color.red : Color.secondary)
+                        Text("Để trống để dùng mô tả mặc định. Mục này không đổi cú pháp lệnh.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Section(action == .nhac && soundcloudSearch ? "Tìm bài trên SoundCloud" : action.detail) {
                     if action == .sensitivity {
                         Text("Bot gửi một ảnh độ nhạy, không kèm tin nhắn khi có tên máy. Bạn chỉnh được hướng dẫn khi gõ thiếu tên máy.").font(.footnote).foregroundStyle(.secondary)
@@ -2571,7 +2699,10 @@ private struct BuiltinCommandEditor: View {
                         Text("App chưa hỗ trợ chỉnh nội dung bot gửi cho lệnh này.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if action.rawValue != "group-removebot" {
+                    if isStatusOnlyGroupCommand {
+                        Text("Chỉ sửa chữ; bật hoặc tắt riêng trong từng nhóm Zalo.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if action.rawValue != "group-removebot" {
                         Toggle("Bật lệnh", isOn: $options.enabled)
                     } else {
                         Text("Luôn bật để bạn có thể gỡ bot khỏi nhóm.").foregroundStyle(.secondary)
@@ -2608,24 +2739,13 @@ private struct BuiltinCommandEditor: View {
                         }
                     }
                 }
-                if !commandTexts.isEmpty {
-                    Section("Các câu bot có thể gửi") {
-                        ForEach(commandTexts) { item in
-                            let configured = options.texts?[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            ReplyPreviewEditRow(title: item.label, preview: configured.isEmpty ? item.standard : configured,
-                                                limit: 400, defaultDraft: item.standard, template: outgoingText(item.id))
-                            if !item.variables.isEmpty {
-                                Label(item.variables.map { "{" + $0 + "}" }.joined(separator: " · "), systemImage: "lock")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Text("Để trống để dùng nguyên văn mặc định. Các mục trong ngoặc nhọn là kết quả bot tự điền.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if invalidCommandTexts {
-                            Text("Giữ nguyên các biến trong ngoặc nhọn ở từng câu rồi bấm Xong.")
-                                .font(.footnote).foregroundStyle(.red)
-                        }
-                    }
+                let cards = commandTexts.filter(\.isCardText)
+                let replies = commandTexts.filter { !$0.isCardText }
+                if !cards.isEmpty { textSection("Chữ trong thẻ HTML", fields: cards) }
+                if !replies.isEmpty { textSection("Các câu bot có thể gửi", fields: replies) }
+                if invalidCommandTexts {
+                    Text("Kiểm tra độ dài, ký tự và giữ nguyên các biến nằm trong ngoặc nhọn.")
+                        .font(.footnote).foregroundStyle(.red)
                 }
                 if action == .nhac { MusicLibrarySection(soundcloudSearch: soundcloudSearch) }
                 if action == .nhacremix { RemixLibrarySection(picker: $remixPicker) }
@@ -2699,8 +2819,8 @@ private struct BuiltinCommandEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Xong") { commit(options); dismiss() }
-                        .disabled(invalidCommandTexts || replyTooLong || bakhiRatingsTooLong || ((commandCaptionIsSupported || hasSeparateEventCaption) && options.caption.utf16.count > captionLimit) || options.help.utf16.count > 300
+                    Button("Xong") { commit(options, cleanMenuDescription); dismiss() }
+                        .disabled((cleanMenuDescription?.utf16.count ?? 0) > 140 || invalidCommandTexts || replyTooLong || bakhiRatingsTooLong || ((commandCaptionIsSupported || hasSeparateEventCaption) && options.caption.utf16.count > captionLimit) || options.help.utf16.count > 300
                                   || (options.menuTitle?.utf16.count ?? 0) > 48
                                   || (options.menuFooter?.utf16.count ?? 0) > 90)
                 }

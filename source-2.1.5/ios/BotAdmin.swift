@@ -697,6 +697,16 @@ final class BotStore: ObservableObject {
             error = "Máy chủ chưa xác nhận mô tả menu. Bản nháp vẫn còn để thử lại."
             return nil
         }
+        if let requested = payload.builtins {
+            for (command, options) in requested {
+                let before = previous?.builtins?[command]?.texts ?? [:]
+                let after = options.texts ?? [:]
+                if before != after && (value.builtins?[command]?.texts ?? [:]) != after {
+                    error = "Máy chủ chưa xác nhận chữ của lệnh. Bản nháp vẫn còn để thử lại."
+                    return nil
+                }
+            }
+        }
         // Older backends may return a smaller document on POST than GET.
         let snapshot = value.includingMissingReadMetadata(from: commandBookSnapshot ?? previous)
         publishCommandBook(snapshot)
