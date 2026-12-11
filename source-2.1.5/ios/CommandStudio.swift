@@ -908,13 +908,13 @@ private struct CommandEditor: View {
                         Label(entry.image.isEmpty ? "Chọn ảnh" : "Đổi ảnh", systemImage: "photo")
                     }.disabled(loading)
                     if supportsVideo {
-                        PhotosPicker(selection: $videoPicker, matching: .videos, preferredItemEncoding: .compatible) {
+                        PhotosPicker(selection: $videoPicker, matching: .videos, preferredItemEncoding: .current) {
                             Label(hasVideo ? "Đổi video từ Ảnh" : "Chọn video từ Ảnh", systemImage: "film")
                         }.disabled(loading)
                         Button { chooseVideoFile = true } label: {
-                            Label("Chọn video MP4 từ Tệp", systemImage: "folder")
+                            Label("Chọn video từ Tệp", systemImage: "folder")
                         }.disabled(loading)
-                        Text("Mỗi lệnh gửi tối đa một ảnh hoặc một video cùng câu trả lời. Video MP4 dài 10–40 giây, tối đa 40 MB.")
+                        Text("Mỗi lệnh gửi tối đa một ảnh hoặc một video cùng câu trả lời. Video dài 10–40 giây, tối đa 40 MB. App chuyển MOV sang MP4 trước khi tải.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         Text("Cập nhật máy chủ để có thể thêm video cho lệnh riêng.")
@@ -960,8 +960,12 @@ private struct CommandEditor: View {
                             if scoped { url.stopAccessingSecurityScopedResource() }
                             loading = false
                         }
-                        do { applyVideo(try await SelectedClip.read(from: url)) }
-                        catch { if !Task.isCancelled { note = error.localizedDescription } }
+                        do {
+                            let file = try CustomPickerMovie.capture(url)
+                            applyVideo(try await file.prepareMP4())
+                        } catch {
+                            if !Task.isCancelled { note = CustomPickerMovie.readMessage(error) }
+                        }
                     }
                 case .failure(let error):
                     note = error.localizedDescription
@@ -1008,10 +1012,10 @@ private struct CommandEditor: View {
                 loading = true
                 defer { loading = false; self.videoPicker = nil }
                 do {
-                    guard let video = try await videoPicker.loadTransferable(type: SelectedClip.self)
-                        else { throw MediaPickerError.invalidClip }
-                    applyVideo(video)
-                } catch { if !Task.isCancelled { note = error.localizedDescription } }
+                    guard let file = try await videoPicker.loadTransferable(type: CustomPickerMovie.self)
+                        else { throw MediaPickerError.unreadableCustomClip }
+                    applyVideo(try await file.prepareMP4())
+                } catch { if !Task.isCancelled { note = CustomPickerMovie.readMessage(error) } }
             }
         }
     }
@@ -1032,7 +1036,7 @@ enum CustomCommandVideoLimits {
     static let maxSeconds = 40.0
 }
 
-private struct SelectedClip: Transferable {
+private struct SelectedClip {
     let data: Data
     static let maxBytes = 20_000_000
 
@@ -1072,10 +1076,82 @@ private struct SelectedClip: Transferable {
         return SelectedClip(data: data)
     }
 
+}
+
+// Capture the provider's temporary file while its URL is valid. Validate the
+// media afterward so Photos cannot wrap a format or duration error.
+private struct CustomPickerMovie: Transferable {
+    let data: Data
+
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .movie) { source in
-            try await read(from: source.file)
+        FileRepresentation(importedContentType: .mpeg4Movie) { try capture($0.file) }
+        FileRepresentation(importedContentType: .quickTimeMovie) { try capture($0.file) }
+        FileRepresentation(importedContentType: .movie) { try capture($0.file) }
+    }
+
+    static func capture(_ url: URL) throws -> Self {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            throw MediaPickerError.unreadableCustomClip
         }
+        defer { try? handle.close() }
+        let limit = CustomCommandVideoLimits.maxBytes
+        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > limit {
+            // Return a sentinel instead of throwing this validation error through Photos.
+            return Self(data: Data())
+        }
+        var bytes = Data()
+        while bytes.count <= limit {
+            try Task.checkCancellation()
+            guard let part = try handle.read(upToCount: min(262_144, limit + 1 - bytes.count)),
+                  !part.isEmpty else { break }
+            bytes.append(part)
+        }
+        if bytes.count > limit { return Self(data: Data()) }
+        guard !bytes.isEmpty else { throw MediaPickerError.unreadableCustomClip }
+        return Self(data: bytes)
+    }
+
+    static func readMessage(_ error: Error) -> String {
+        if let error = error as? MediaPickerError { return error.localizedDescription }
+        return "Không đọc được video. Nếu video ở iCloud, hãy tải về máy hoặc lưu MP4 vào Tệp rồi chọn lại."
+    }
+
+    func prepareMP4() async throws -> SelectedClip {
+        try Task.checkCancellation()
+        guard data.count >= 12 else {
+            throw data.isEmpty ? MediaPickerError.customClipTooLarge : MediaPickerError.unreadableCustomClip
+        }
+        let mp4 = data.subdata(in: 4..<8) == Data("ftyp".utf8)
+            && data.subdata(in: 8..<12) != Data("qt  ".utf8)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent(mp4 ? "input.mp4" : "input.mov")
+        try data.write(to: input, options: .atomic)
+        let asset = AVURLAsset(url: input, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let duration = try await asset.load(.duration)
+        guard duration.seconds.isFinite, (10.0...CustomCommandVideoLimits.maxSeconds).contains(duration.seconds) else {
+            throw MediaPickerError.invalidDuration(maxSeconds: Int(CustomCommandVideoLimits.maxSeconds))
+        }
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard !tracks.isEmpty else { throw MediaPickerError.unreadableCustomClip }
+        if mp4 { return SelectedClip(data: data) }
+        let output = directory.appendingPathComponent("converted.mp4")
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720),
+              exporter.supportedFileTypes.contains(.mp4) else { throw MediaPickerError.customClipConversion }
+        exporter.outputURL = output
+        exporter.outputFileType = .mp4
+        exporter.shouldOptimizeForNetworkUse = true
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+                exporter.exportAsynchronously { finished.resume() }
+            }
+        } onCancel: {
+            exporter.cancelExport()
+        }
+        try Task.checkCancellation()
+        guard exporter.status == .completed else { throw MediaPickerError.customClipConversion }
+        return try await SelectedClip.read(from: output)
     }
 }
 
@@ -1091,11 +1167,14 @@ private struct SelectedStockClip: Transferable {
 }
 
 private enum MediaPickerError: LocalizedError {
-    case invalidClip, invalidCustomClip, invalidDuration(maxSeconds: Int), invalidPhoto
+    case invalidClip, invalidCustomClip, unreadableCustomClip, customClipTooLarge, customClipConversion, invalidDuration(maxSeconds: Int), invalidPhoto
     var errorDescription: String? {
         switch self {
         case .invalidClip: return "Chọn video MP4 tối đa 20 MB."
         case .invalidCustomClip: return "Chọn video MP4 tối đa 40 MB."
+        case .unreadableCustomClip: return "Không đọc được video. Hãy tải video về máy hoặc chọn MP4 từ Tệp."
+        case .customClipTooLarge: return "Video vượt 40 MB. Hãy nén video rồi chọn lại."
+        case .customClipConversion: return "Không chuyển được video sang MP4. Hãy chọn bản MP4 từ Tệp."
         case .invalidDuration(let maxSeconds): return "Video phải dài từ 10 đến \(maxSeconds) giây."
         case .invalidPhoto: return "Không đọc được ảnh hoặc ảnh quá lớn."
         }

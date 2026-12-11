@@ -270,6 +270,11 @@ struct CommandMediaGallery: Decodable {
     var canDelete: Bool? = nil
 }
 
+private struct SalesReplyStatus: Decodable {
+    let enabled: Bool
+    let revision: String
+}
+
 @MainActor
 final class BotStore: ObservableObject {
     @Published var baseURL = UserDefaults.standard.string(forKey: Credentials.baseKey) ?? ""
@@ -286,6 +291,57 @@ final class BotStore: ObservableObject {
     @Published private(set) var commandSessionID = UUID()
     private var commandRequestID = UUID()
     @Published var result = ""
+    @Published private var salesReply: SalesReplyStatus?
+    @Published private(set) var salesBusy = false
+    @Published private(set) var salesNotice = ""
+    var salesEnabled: Bool? { salesReply?.enabled }
+    private var salesRequest = UUID()
+    private static let salesPath = "/api/sales-auto-reply"
+
+    private func salesFailure(_ error: Error) -> String {
+        if let apiError = error as? APIError, case .rejected(404, _) = apiError {
+            return "Máy chủ chưa có chức năng bật/tắt AI trong app."
+        }
+        return "Chưa xác nhận được trạng thái trên VPS. Bấm Làm mới rồi thử lại."
+    }
+
+    func refreshSalesReply() async {
+        guard let api, connected, !salesBusy else { return }
+        let request = UUID()
+        salesRequest = request
+        do {
+            let status: SalesReplyStatus = try await api.send(Self.salesPath)
+            guard salesRequest == request, !Task.isCancelled else { return }
+            salesReply = status
+            salesNotice = ""
+        } catch {
+            guard salesRequest == request, !Task.isCancelled else { return }
+            salesReply = nil
+            salesNotice = salesFailure(error)
+        }
+    }
+
+    func setSalesReply(_ enabled: Bool) async {
+        guard let api, connected, let current = salesReply,
+              current.enabled != enabled, !salesBusy else { return }
+        struct Change: Encodable { let enabled: Bool; let revision: String }
+        let request = UUID()
+        salesRequest = request
+        salesBusy = true
+        salesNotice = ""
+        defer { if salesRequest == request { salesBusy = false } }
+        do {
+            let data = try JSONEncoder().encode(Change(enabled: enabled, revision: current.revision))
+            let updated: SalesReplyStatus = try await api.send(Self.salesPath, method: "PUT", body: data)
+            guard salesRequest == request else { return }
+            salesReply = updated
+        } catch {
+            guard salesRequest == request else { return }
+            salesReply = nil
+            salesNotice = salesFailure(error)
+        }
+    }
+
     private var api: API?
     private var snapshot: BotConfig?
     private var restoring = false
@@ -587,6 +643,10 @@ final class BotStore: ObservableObject {
         }
     }
     private func resetCommandSession() {
+        salesRequest = UUID()
+        salesReply = nil
+        salesNotice = ""
+        salesBusy = false
         commandBookSnapshot = nil
         commandSessionID = UUID()
         commandRequestID = UUID()
@@ -862,6 +922,7 @@ struct Overview: View {
         scheme == .dark ? Color(red: 0.63, green: 0.76, blue: 0.89)
                         : Color(red: 0.15, green: 0.29, blue: 0.44)
     }
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showServer = false
     @State private var showDemo = false
 
@@ -884,6 +945,7 @@ struct Overview: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 statusCard
+                if bot.connected { salesReplyCard }
                 VStack(spacing: 0) {
                     NavigationLink { StickerStudio() } label: {
                         toolRow("Tạo sticker", "Tạo và lưu PNG 512 × 512", "face.smiling", "chevron.right")
@@ -901,6 +963,38 @@ struct Overview: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showServer) { NavigationStack { BotServerSheet() } }
         .sheet(isPresented: $showDemo) { NavigationStack { BotDemoSheet() } }
+        .task(id: scenePhase == .active && bot.connected ? bot.commandSessionID : nil) {
+            if scenePhase == .active && bot.connected { await bot.refreshSalesReply() }
+        }
+    }
+
+    private var salesReplyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("AI tự trả lời Zalo", systemImage: "bubble.left.and.bubble.right.fill")
+                .font(.headline)
+            Text("Chỉ chat riêng bán hàng. Khi bật, VPS vẫn trực 24/24 dù bạn đóng app.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if let enabled = bot.salesEnabled {
+                Toggle(isOn: Binding(
+                    get: { bot.salesEnabled ?? enabled },
+                    set: { value in Task { await bot.setSalesReply(value) } }
+                )) {
+                    Text(bot.salesBusy ? "Đang lưu trên VPS…" : enabled ? "Đang bật trên VPS" : "Đang tắt trên VPS")
+                }
+                .accessibilityLabel("AI tự trả lời Zalo")
+                .disabled(bot.salesBusy)
+            } else {
+                Text(bot.salesNotice.isEmpty ? "Chưa đọc được trạng thái VPS." : bot.salesNotice)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Làm mới trạng thái") { Task { await bot.refreshSalesReply() } }
+                .font(.footnote)
+                .disabled(bot.salesBusy)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(BotCard(neutral: true))
     }
 
     private var statusCard: some View {
