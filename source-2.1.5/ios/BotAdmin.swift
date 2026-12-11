@@ -270,6 +270,14 @@ struct CommandMediaGallery: Decodable {
     var canDelete: Bool? = nil
 }
 
+enum CommandStateLoadingError: LocalizedError {
+    case unsupported
+
+    var errorDescription: String? {
+        "Máy chủ chưa hỗ trợ xem trạng thái lệnh theo nhóm."
+    }
+}
+
 private struct SalesReplyStatus: Decodable {
     let enabled: Bool
     let revision: String
@@ -653,6 +661,19 @@ final class BotStore: ObservableObject {
     }
     private func publishCommandBook(_ value: CommandBook) {
         if commandBookSnapshot != value { commandBookSnapshot = value }
+    }
+    func loadCommandStates() async throws -> CommandStateSnapshot {
+        guard connected, let api else { throw APIError.authorization }
+        let session = commandSessionID
+        do {
+            let result: CommandStateSnapshot = try await api.send("/api/command-states")
+            guard !Task.isCancelled, connected, commandSessionID == session else {
+                throw CancellationError()
+            }
+            return result
+        } catch APIError.rejected(404, _) {
+            throw CommandStateLoadingError.unsupported
+        }
     }
     func refreshCommandBook() async {
         guard connected, !busy, let api else { return }

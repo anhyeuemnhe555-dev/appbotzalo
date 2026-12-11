@@ -424,6 +424,14 @@ struct CommandStudio: View {
                         .foregroundStyle(.green)
                 }
             }
+            if shows(.groups) && !isSearching && !enabledOnly {
+                Section("Trạng thái trong nhóm") {
+                    NavigationLink { CommandStateView() } label: {
+                        Label("Xem lệnh đang bật/tắt", systemImage: "switch.2")
+                    }
+                    .disabled(!bot.connected)
+                }
+            }
             if shows(.groups) { groupSection }
             if shows(.custom) { customSection }
             if shows(.builtins) { builtinSection }

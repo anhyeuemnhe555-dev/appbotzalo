@@ -11,6 +11,8 @@ targets:
       - path: BotAdmin.swift
       - path: StickerStudio.swift
       - path: CommandStudio.swift
+      - path: CommandStateModels.swift
+      - path: CommandStateView.swift
       - path: Assets.xcassets
       - path: Resources
     settings:
@@ -19,8 +21,8 @@ targets:
         PRODUCT_NAME: BotZaloAdmin
         TARGETED_DEVICE_FAMILY: 1
         SWIFT_VERSION: 5.0
-        MARKETING_VERSION: "2.2.1"
-        CURRENT_PROJECT_VERSION: 53
+        MARKETING_VERSION: "2.2.2"
+        CURRENT_PROJECT_VERSION: 54
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: "Bot Zalo $(MARKETING_VERSION)"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
